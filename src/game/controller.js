@@ -16,6 +16,7 @@ import { GameSession } from "./session.js";
 import { PresentationEventTracker } from "./presentation-events.js";
 import { updateHud, updatePlayMessage } from "../ui/hud.js";
 import { buildHomeShareText, copyShareText, openXComposer, publicUrlFor, renderResult } from "../ui/result.js";
+import { createResultImage, resultImageSnapshot } from "../ui/result-image.js";
 import { renderRulesGuide } from "../ui/rules-guide.js";
 import ScreenController from "../ui/screens.js";
 import { TutorialController } from "../ui/tutorial.js";
@@ -154,6 +155,7 @@ export class GameController {
     this.pauseRulesButton = root.querySelector("#pause-rules-button");
     this.pauseRulesPanel = root.querySelector("#pause-rules-panel");
     this.shareButton = root.querySelector("#share-button");
+    this.resultImage = createResultImage(root);
     this.shareStatus = root.querySelector("#share-status");
     this.resultStatus = root.querySelector("#result-status");
     this.resultRankingStatus = root.querySelector("#result-ranking-status");
@@ -548,6 +550,12 @@ export class GameController {
           ? t("リタイアしました")
         : this.session.replayCheck?.ok ? t("プレイ結果を確認しました") : t("プレイ結果を確認できませんでした");
     }
+    if (rendered && this.resultImage) {
+      const card = resultImageSnapshot(this.root);
+      const text = [card.status, rendered.shareText].filter(Boolean).join("\n");
+      if (this.shareButton) this.shareButton.dataset.shareText = text;
+      this.resultImage.prepare(this.currentResultKey, card, text, publicUrlFor());
+    }
     return rendered;
   }
 
@@ -708,7 +716,11 @@ export class GameController {
     return !this.deterministicTestMode && this.resumeStartedMs !== null;
   }
 
-  async shareResult() {
+  shareResult() {
+    return this.resultImage ? this.resultImage.activate(() => this.shareResultText()) : this.shareResultText();
+  }
+
+  async shareResultText() {
     const text = this.shareButton?.dataset.shareText ?? "";
     if (openXComposer(text)) { if (this.shareStatus) this.shareStatus.textContent = t("Xの投稿画面を開きました"); return true; }
     const copied = await copyShareText(text);
@@ -973,6 +985,7 @@ export class GameController {
 
   startGameplay(seed = null) {
     if (this.destroyed) return null;
+    this.resultImage?.clear();
     if (seed !== null && Number.isFinite(Number(seed))) {
       this.nextSeed = Math.trunc(Number(seed)) >>> 0 || 1;
     }
@@ -1017,6 +1030,7 @@ export class GameController {
 
   goHome() {
     if (this.destroyed) return;
+    this.resultImage?.clear();
     this.lifecycleToken += 1;
     this.currentResultKey = "";
     this.pointer.clear();
@@ -1361,6 +1375,7 @@ export class GameController {
   destroy() {
     if (this.destroyed) return;
     this.destroyed = true;
+    this.resultImage?.clear();
     this.stopLoop();
     document.removeEventListener("visibilitychange", this.boundVisibility);
     window.removeEventListener("pageshow", this.boundPageShow);
