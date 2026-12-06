@@ -2031,3 +2031,8 @@
 .screen--home .language-setting { justify-self:start; max-width:100%; margin-block:0; }
 #player-name { min-height:44px; font-size:16px; }
 .profile-panel__heading .hud-label { letter-spacing:normal; font-size:0.76rem; }
+
+#result-image-panel {grid-column:1 / -1; width:100%; text-align:left;}
+#result-image-panel summary {min-height:44px; padding:.5em;cursor:pointer;}
+#result-image-panel a {display:inline-flex;min-height:44px;margin:.25em;}
+#result-image-panel [hidden] {display:none!important;}
