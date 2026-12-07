@@ -8,9 +8,15 @@ export function createHanabinStartCapture({ host = globalThis, enabled = ENABLE_
   const inactive = { enabled: false, recordStart: () => false, dispose: () => {} };
   if (!enabled || host.location?.origin !== "https://chameleonjp-lab.github.io"
       || typeof host.crypto?.randomUUID !== "function") return inactive;
-  let storage;
-  try { storage = host.localStorage; } catch { return inactive; }
-  if (!storage) return inactive;
+  // The storage getter itself can throw. Retain the same start in the
+  // IndexedDB fallback (or in memory while both stores are unavailable).
+  const storage = {
+    get length() { return host.localStorage.length; },
+    key: i => host.localStorage.key(i),
+    getItem: key => host.localStorage.getItem(key),
+    setItem: (key, raw) => host.localStorage.setItem(key, raw),
+    removeItem: key => host.localStorage.removeItem(key),
+  };
   const client = makeStartHandoff({
     slug: "hanabin", host, storage, enabled, backup: createStartBackup(host, "hanabin"),
     newId: () => host.crypto.randomUUID(), now: () => Date.now(),

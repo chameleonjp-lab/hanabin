@@ -1,3 +1,4 @@
+import {createHanabinStartCapture} from '../src/game/start-capture.js';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {makeStartHandoff} from '../src/game/start-handoff.mjs';
@@ -95,3 +96,20 @@ for (const delayAt of ['empty snapshot', 'module import', 'second snapshot']) {
     assert.equal(rows.size, 0);
   });
 }
+
+
+test('storage getter failure does not switch off staged capture or mint a second ID',()=>{
+ const host=new EventTarget();
+ Object.assign(host,{
+  location:{origin:'https://chameleonjp-lab.github.io'},
+  navigator:{onLine:false},CustomEvent,crypto:{randomUUID:()=>id},
+ });
+ Object.defineProperty(host,'localStorage',{get(){throw new DOMException('blocked','SecurityError');}});
+ const capture=createHanabinStartCapture({host:host,enabled:true});
+ let warnings=0;
+ host.addEventListener('lab-play-count-warning',()=>{warnings++;});
+ assert.equal(capture.enabled,true);
+ capture.recordStart();
+ assert.equal(warnings,1);
+ capture.dispose();
+});

@@ -84,7 +84,7 @@ export function makeStartHandoff({slug, host, storage, newId, now, load, backup,
           if (backup && backupStarted.has(key)) {
             try { await backup.removeIfEqual(key, raw); backupStarted.delete(key); } catch { /* Retry the same ID. */ }
           }
-          if (storage.getItem(key) === raw) storage.removeItem(key);
+          try { if (storage.getItem(key) === raw) storage.removeItem(key); } catch { /* Keep processing independently acknowledged IDs. */ }
         }
       } while (dirty);
     }).catch(() => { cached = undefined; attempt = Math.min(attempt + 1, 5); }).finally(() => { busy = undefined; });
