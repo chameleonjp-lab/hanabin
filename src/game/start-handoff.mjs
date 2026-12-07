@@ -80,7 +80,17 @@ export function makeStartHandoff({slug, host, storage, newId, now, load, backup,
         for (const {key, raw, row} of queued) {
           // Remain legacy-owned until an approved cutover; the receiving
           // module must explicitly support stable ID/time and report ownership.
-          if (mod.recordPlayStart(slug, {id: row.id, startedAt: row.startedAt, legacyOwned:true}) !== true) continue;
+          const request = {id: row.id, startedAt: row.startedAt, legacyOwned:true};
+          const receiver = mod.recordPlayStart;
+          let acknowledged;
+          try {
+            acknowledged = typeof receiver.durable === "function"
+              ? await receiver.durable(slug, request)
+              : receiver(slug, request);
+          } catch {
+            continue; // Keep this receipt; independently stored starts can still transfer.
+          }
+          if (acknowledged !== true) continue;
           if (backup && backupStarted.has(key)) {
             try { await backup.removeIfEqual(key, raw); backupStarted.delete(key); } catch { /* Retry the same ID. */ }
           }

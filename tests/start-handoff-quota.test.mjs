@@ -113,3 +113,26 @@ test('storage getter failure does not switch off staged capture or mint a second
  assert.equal(warnings,1);
  capture.dispose();
 });
+
+test('async collector commit clears the game backup only after true acknowledgement',async()=>{
+ const f=fixture(), seen=[];
+ let release, entered;
+ const untilCommit=new Promise(resolve=>{release=resolve;});
+ const started=new Promise(resolve=>{entered=resolve;});
+ const fn=Object.assign(()=>false,{batchOnlyProtocol:1,durable:async (slug,o)=>{
+   seen.push({slug,...o});entered();return untilCommit;
+ }});
+ const client=open(f,()=>({recordPlayStart:fn}));
+ client.recordStart();
+ const pending=client.resume();
+ await started;
+ assert.equal(f.committed.size,1);
+ release(false);
+ await pending;
+ assert.equal(f.committed.size,1);
+ fn.durable=async (slug,o)=>{seen.push({slug,...o});return true;};
+ await client.resume();
+ assert.equal(f.committed.size,0);
+ assert.deepEqual(seen,[{slug:'hanabin',id,startedAt:time,legacyOwned:true},
+   {slug:'hanabin',id,startedAt:time,legacyOwned:true}]);
+});
