@@ -68,15 +68,15 @@ export function makeStartHandoff({slug, host, storage, newId, now, load, backup,
         }
         return [...unique.values()];
       }
-      let queued = await durablePending();
-      if (!queued.length) return;
-      // A failed browser module import can be cached in this document.
-      // A small bounded retry suffix gives recovery events a fresh import.
-      const mod = cached || await load(attempt);
-      if (mod.recordPlayStart?.batchOnlyProtocol !== 1) { cached = undefined; attempt = Math.min(attempt + 1, 5); return; }
-      cached = mod;
       do {
         dirty = false;
+        const queued = await durablePending();
+        if (!queued.length) continue;
+        // Failed browser imports can be cached in this document. A bounded
+        // retry suffix gives later lifecycle events a fresh import.
+        const mod = cached || await load(attempt);
+        if (mod.recordPlayStart?.batchOnlyProtocol !== 1) { cached = undefined; attempt = Math.min(attempt + 1, 5); return; }
+        cached = mod;
         for (const {key, raw, row} of queued) {
           // Remain legacy-owned until an approved cutover; the receiving
           // module must explicitly support stable ID/time and report ownership.
@@ -86,7 +86,6 @@ export function makeStartHandoff({slug, host, storage, newId, now, load, backup,
           }
           if (storage.getItem(key) === raw) storage.removeItem(key);
         }
-        if (dirty) queued = await durablePending();
       } while (dirty);
     }).catch(() => { cached = undefined; attempt = Math.min(attempt + 1, 5); }).finally(() => { busy = undefined; });
     return busy;

@@ -43,3 +43,55 @@ test('if both writes fail, the open tab holds one ID but does not claim durable 
  f.recover(); await tab.resume(); await tab.resume();
  assert.deepEqual(seen,[{slug:'hanabin',id,startedAt:time,legacyOwned:true}]);
 });
+
+for (const delayAt of ['empty snapshot', 'module import', 'second snapshot']) {
+  test('new starts do not miss handoff during ' + delayAt, async () => {
+    const latch = () => {
+      let open;
+      const promise = new Promise(resolve => { open = resolve; });
+      return { promise, open };
+    };
+    const paused = latch(), entered = latch();
+    const rows = new Map(), seen = [];
+    const storage = {
+      get length() { return rows.size; },
+      key(index) { return [...rows.keys()][index]; },
+      getItem(key) { return rows.get(key) ?? null; },
+      setItem(key, raw) { rows.set(key, raw); },
+      removeItem(key) { rows.delete(key); },
+    };
+    const ids = Array.from({length: 3}, (_, i) => '11111111-1111-4111-8111-00000000000' + (i + 1));
+    let issued = 0, reads = 0;
+    const backup = {
+      async put() { throw Error('unexpected backup write'); },
+      async removeIfEqual() {},
+      async list() {
+        reads++;
+        if ((delayAt === 'empty snapshot' && reads === 1) || (delayAt === 'second snapshot' && reads === 2)) {
+          entered.open(); await paused.promise;
+        }
+        return [];
+      },
+    };
+    const ready = {recordPlayStart: Object.assign((slug, opts) => {
+      seen.push(opts.id);
+      if (delayAt === 'second snapshot' && seen.length === 1) client.recordStart();
+      return true;
+    }, { batchOnlyProtocol: 1 })};
+    const client = makeStartHandoff({
+      slug: 'wake_fixture', host, storage, backup, enabled:true,
+      newId: () => ids[issued++], now: () => time,
+      load: async () => { if (delayAt === 'module import') { entered.open(); await paused.promise; } return ready; },
+    });
+    let done;
+    if (delayAt === 'empty snapshot') done = client.resume();
+    else { client.recordStart(); done = client.resume(); }
+    await entered.promise;
+    client.recordStart();
+    paused.open();
+    await done; // No fresh lifecycle event or explicit resume.
+    const expected = delayAt === 'empty snapshot' ? 1 : delayAt === 'module import' ? 2 : 3;
+    assert.deepEqual(seen, ids.slice(0, expected));
+    assert.equal(rows.size, 0);
+  });
+}
