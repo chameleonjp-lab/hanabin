@@ -1,3 +1,4 @@
+import { createStartBackup } from "./start-backup.mjs";
 import { makeStartHandoff } from "./start-handoff.mjs";
 
 // Do not enable this until current enrollment and authoritative count path
@@ -7,11 +8,17 @@ export function createHanabinStartCapture({ host = globalThis, enabled = ENABLE_
   const inactive = { enabled: false, recordStart: () => false, dispose: () => {} };
   if (!enabled || host.location?.origin !== "https://chameleonjp-lab.github.io"
       || typeof host.crypto?.randomUUID !== "function") return inactive;
-  let storage;
-  try { storage = host.localStorage; } catch { return inactive; }
-  if (!storage) return inactive;
+  // The storage getter itself can throw. Retain the same start in the
+  // IndexedDB fallback (or in memory while both stores are unavailable).
+  const storage = {
+    get length() { return host.localStorage.length; },
+    key: i => host.localStorage.key(i),
+    getItem: key => host.localStorage.getItem(key),
+    setItem: (key, raw) => host.localStorage.setItem(key, raw),
+    removeItem: key => host.localStorage.removeItem(key),
+  };
   const client = makeStartHandoff({
-    slug: "hanabin", host, storage, enabled,
+    slug: "hanabin", host, storage, enabled, backup: createStartBackup(host, "hanabin"),
     newId: () => host.crypto.randomUUID(), now: () => Date.now(),
     load(attempt) {
       const path = "https://chameleonjp-lab.github.io/chameleonjp_lab/play-start.js";
