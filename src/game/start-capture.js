@@ -1,3 +1,4 @@
+import { createStartBackup } from "./start-backup.mjs";
 import { makeStartHandoff } from "./start-handoff.mjs";
 
 // Do not enable this until current enrollment and authoritative count path
@@ -11,7 +12,7 @@ export function createHanabinStartCapture({ host = globalThis, enabled = ENABLE_
   try { storage = host.localStorage; } catch { return inactive; }
   if (!storage) return inactive;
   const client = makeStartHandoff({
-    slug: "hanabin", host, storage, enabled,
+    slug: "hanabin", host, storage, enabled, backup: createStartBackup(host, "hanabin"),
     newId: () => host.crypto.randomUUID(), now: () => Date.now(),
     load(attempt) {
       const path = "https://chameleonjp-lab.github.io/chameleonjp_lab/play-start.js";

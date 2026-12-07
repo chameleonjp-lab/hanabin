@@ -1,0 +1,61 @@
+// This database contains only fixed start UUIDs/timestamps. No ranking data.
+export function createStartBackup(host, slug) {
+  let factory;
+  try { factory = host.indexedDB; } catch { return undefined; }
+  if (!factory) return undefined;
+  const databaseName = 'chameleonjp-lab:pre-client-start-backup:v1:' + slug;
+  const storeName = 'receipts';
+  const open = () => new Promise((resolve, reject) => {
+    const req = factory.open(databaseName, 1);
+    let blocked = false;
+    req.onblocked = () => { blocked = true; reject(Error('start backup blocked')); };
+    req.onerror = () => reject(req.error);
+    req.onupgradeneeded = () => {
+      if (!req.result.objectStoreNames.contains(storeName)) req.result.createObjectStore(storeName);
+    };
+    req.onsuccess = () => { if (blocked) req.result.close(); else resolve(req.result); };
+  });
+  async function transact(mode, apply) {
+    const db = await open();
+    try {
+      return await new Promise((resolve, reject) => {
+        const tx = db.transaction(storeName, mode);
+        const store = tx.objectStore(storeName);
+        let value;
+        tx.onabort = () => reject(tx.error ?? Error('start backup aborted'));
+        tx.oncomplete = () => resolve(value);
+        apply(store, v => { value = v; });
+      });
+    } finally { db.close(); }
+  }
+  return {
+    put(key, raw) {
+      return transact('readwrite', store => {
+        const req = store.get(key);
+        // A duplicate or raced request never overwrites the original value.
+        req.onsuccess = () => {
+          if (req.result === undefined) store.add(raw, key);
+          else if (req.result !== raw) store.transaction.abort();
+        };
+      });
+    },
+    list(prefix) {
+      return transact('readonly', (store, result) => {
+        const rows = [];
+        const req = store.openCursor(host.IDBKeyRange.bound(prefix, prefix + '\uffff'));
+        req.onsuccess = () => {
+          const c = req.result;
+          if (!c) { result(rows); return; }
+          rows.push({key:c.key, raw:c.value});
+          c.continue();
+        };
+      });
+    },
+    removeIfEqual(key, raw) {
+      return transact('readwrite', store => {
+        const req = store.get(key);
+        req.onsuccess = () => { if (req.result === raw) store.delete(key); };
+      });
+    },
+  };
+}
