@@ -1,3 +1,4 @@
+import { createHanabinStartCapture } from "./start-capture.js";
 import { t, getLocale } from '../i18n/index.js';
 import { DEFAULT_RULES, mergeRules } from "../config/rules.js";
 import { replayGame } from "../core/replay.js";
@@ -209,6 +210,7 @@ export class GameController {
     this.finalizeOnFrame = false;
     this.resultOnFrame = false;
     this.deterministicTestMode = false;
+    this.sharedStartCapture = createHanabinStartCapture();
     this.destroyed = false;
     this.renderCount = 0;
     this.rankingResumePromise = this.resumePendingRankingSubmission();
@@ -1106,7 +1108,11 @@ export class GameController {
         this.lastFrameMs = timestampMs;
         this.accumulatorMs = 0;
         const play = this.rankingPlay;
-        if (!this.deterministicTestMode) void import(/* @vite-ignore */ "https://chameleonjp-lab.github.io/chameleonjp_lab/play-start.js").then(module => module.recordPlayStart("hanabin")).catch(() => {});
+        if (!this.deterministicTestMode && this.sharedStartCapture?.enabled) {
+          this.sharedStartCapture.recordStart();
+        } else if (!this.deterministicTestMode) {
+          void import(/* @vite-ignore */ "https://chameleonjp-lab.github.io/chameleonjp_lab/play-start.js").then(module => module.recordPlayStart("hanabin")).catch(() => {});
+        }
 
         if (!this.deterministicTestMode && play?.startId && !play.guest) {
           // Record real GO without making the network a gate for gameplay.
@@ -1377,6 +1383,7 @@ export class GameController {
     this.destroyed = true;
     this.resultImage?.clear();
     this.stopLoop();
+    this.sharedStartCapture?.dispose();
     document.removeEventListener("visibilitychange", this.boundVisibility);
     window.removeEventListener("pageshow", this.boundPageShow);
     window.removeEventListener("resize", this.boundResize);
