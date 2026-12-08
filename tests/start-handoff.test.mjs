@@ -44,3 +44,20 @@ test('the normal game never opens the staged queue by default',async()=>{
   const capture = createHanabinStartCapture({host:{...host,get localStorage(){throw Error('staged queue accessed')}}});
   assert.equal(capture.enabled,false);
 });
+
+test('same-tab recovery uses a fresh module URL even after the retry suffix used to stop increasing', async () => {
+  const slug='hanabin', storage=new Storage(), handed=[], seen=new Set();
+  const client=makeStartHandoff({slug,host,storage,newId:()=>ID,now:()=>time,enabled:true,
+    load(attempt) {
+      if(seen.has(attempt)) throw Error('cached import failure');
+      seen.add(attempt);
+      if(seen.size <= 7) throw Error('temporary outage');
+      return mock(handed);
+    }
+  });
+  assert.equal(client.recordStart(),ID);
+  for(let i=0;i<8;i++) await client.resume();
+  assert.equal(seen.size,8);
+  assert.equal(storage.size,0);
+  assert.deepEqual(handed,[{slug,id:ID,startedAt:time,legacyOwned:true}]);
+});
