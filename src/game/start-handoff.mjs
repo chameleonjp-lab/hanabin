@@ -75,7 +75,12 @@ export function makeStartHandoff({slug, host, storage, newId, now, load, backup,
         // Failed imports can stay cached in this document. Each new recovery
         // event can use a fresh URL; no timer retries are started here.
         const mod = cached || await load(attempt);
-        if (mod.recordPlayStart?.batchOnlyProtocol !== 1) { cached = undefined; attempt = attempt + 1; return; }
+        if (mod.recordPlayStart?.batchOnlyProtocol !== 1) {
+          // Leave old receivers alone; hand off only with the same stable ID/time.
+          cached = undefined;
+          attempt += 1;
+          return;
+        }
         cached = mod;
         for (const {key, raw, row} of queued) {
           // Remain legacy-owned until an approved cutover; the receiving
@@ -97,7 +102,7 @@ export function makeStartHandoff({slug, host, storage, newId, now, load, backup,
           try { if (storage.getItem(key) === raw) storage.removeItem(key); } catch { /* Keep processing independently acknowledged IDs. */ }
         }
       } while (dirty);
-    }).catch(() => { cached = undefined; attempt = attempt + 1; }).finally(() => { busy = undefined; });
+    }).catch(() => { cached = undefined; attempt += 1; }).finally(() => { busy = undefined; });
     return busy;
   }
   function recordStart() {

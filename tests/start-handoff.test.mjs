@@ -59,5 +59,7 @@ test('same-tab recovery uses a fresh module URL even after the retry suffix used
   for(let i=0;i<8;i++) await client.resume();
   assert.equal(seen.size,8);
   assert.equal(storage.size,0);
+  await Promise.all([client.resume(),client.resume(),client.resume()]);
+  assert.equal(seen.size,8,'a drained queue must not trigger extra imports');
   assert.deepEqual(handed,[{slug,id:ID,startedAt:time,legacyOwned:true}]);
 });
