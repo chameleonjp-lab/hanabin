@@ -72,10 +72,15 @@ export function makeStartHandoff({slug, host, storage, newId, now, load, backup,
         dirty = false;
         const queued = await durablePending();
         if (!queued.length) continue;
-        // Failed browser imports can be cached in this document. A bounded
-        // retry suffix gives later lifecycle events a fresh import.
+        // Failed imports can stay cached in this document. Each new recovery
+        // event can use a fresh URL; no timer retries are started here.
         const mod = cached || await load(attempt);
-        if (mod.recordPlayStart?.batchOnlyProtocol !== 1) { cached = undefined; attempt = Math.min(attempt + 1, 5); return; }
+        if (mod.recordPlayStart?.batchOnlyProtocol !== 1) {
+          // Leave old receivers alone; hand off only with the same stable ID/time.
+          cached = undefined;
+          attempt += 1;
+          return;
+        }
         cached = mod;
         for (const {key, raw, row} of queued) {
           // Remain legacy-owned until an approved cutover; the receiving
@@ -97,7 +102,7 @@ export function makeStartHandoff({slug, host, storage, newId, now, load, backup,
           try { if (storage.getItem(key) === raw) storage.removeItem(key); } catch { /* Keep processing independently acknowledged IDs. */ }
         }
       } while (dirty);
-    }).catch(() => { cached = undefined; attempt = Math.min(attempt + 1, 5); }).finally(() => { busy = undefined; });
+    }).catch(() => { cached = undefined; attempt += 1; }).finally(() => { busy = undefined; });
     return busy;
   }
   function recordStart() {
