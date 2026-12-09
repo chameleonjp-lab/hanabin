@@ -3,9 +3,21 @@
 const origin = 'https://chameleonjp-lab.github.io';
 const validSlug = /^[a-z0-9][a-z0-9_-]{0,79}$/;
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-export function makeStartHandoff({slug, host, storage, newId, now, load, backup, enabled = false}) {
+export function makeStartHandoff({slug, host, storage, newId, now, load, backup, enabled = false, batchMode}) {
   if (!validSlug.test(slug)) throw new TypeError('invalid game');
+  if (batchMode !== undefined && (typeof batchMode !== 'string' || !validSlug.test(batchMode))) throw new TypeError('invalid batch mode');
   const prefix = 'chameleonjp-lab:pre-client-start:v1:' + slug + ':';
+  const staged = 'chameleonjp-lab:pre-client-start:v2:' + slug + ':';
+  const owned = key => typeof key === 'string' && (key.startsWith(prefix) || key.startsWith(staged));
+  function parse(key, raw) {
+    let row;
+    try { row = JSON.parse(raw); } catch { return; }
+    if (!row || typeof row.id !== 'string' || !uuid.test(row.id) || row.slug !== slug ||
+        !Number.isSafeInteger(row.startedAt) || row.startedAt < 0) return;
+    if (key === prefix + row.id) return {key, raw, row, batch:false};
+    if (key === staged + row.id && typeof row.mode === 'string' && validSlug.test(row.mode))
+      return {key, raw, row, batch:true};
+  }
   let busy, cached, attempt = 0, dirty = false;
   // A failed first write must not discard the UUID/time in the live tab.
   const awaitingStorage = new Map();
@@ -32,12 +44,9 @@ export function makeStartHandoff({slug, host, storage, newId, now, load, backup,
   const permitted = enabled && host.location?.origin === origin;
   function pending() {
     try {
-      return Array.from({length: storage.length}, (_, i) => storage.key(i)).filter(k => k?.startsWith(prefix)).flatMap(key => {
-        const raw = storage.getItem(key);
-        let row;
-        try { row = JSON.parse(raw); } catch { return []; }
-        return uuid.test(row?.id) && key === prefix + row.id && row.slug === slug &&
-          Number.isSafeInteger(row.startedAt) && row.startedAt >= 0 ? [{key, raw, row}] : [];
+      return Array.from({length: storage.length}, (_, i) => storage.key(i)).filter(owned).flatMap(key => {
+        const row = parse(key, storage.getItem(key));
+        return row ? [row] : [];
       });
     } catch { return []; }
   }
@@ -51,22 +60,26 @@ export function makeStartHandoff({slug, host, storage, newId, now, load, backup,
       async function durablePending() {
         await Promise.all([...backupWrites.values()]);
         const local = pending();
-        if (!backup) return local;
-        let rows;
-        try { rows = await backup.list(prefix); } catch { return local; }
-        const unique = new Map(local.map(x => [x.key, x]));
-        for (const {key, raw} of rows) {
-          if (typeof key !== 'string' || !key.startsWith(prefix)) continue;
-          let row;
-          try { row = JSON.parse(raw); } catch { continue; }
-          if (uuid.test(row?.id) && key === prefix + row.id && row.slug === slug &&
-              Number.isSafeInteger(row.startedAt) && row.startedAt >= 0) {
-            backupStarted.add(key);
-            if (!unique.has(key)) unique.set(key, {key, raw, row});
-            else if (unique.get(key).raw !== raw) unique.delete(key); // Do not acknowledge conflicting copies.
-          }
+        if (!backup) {
+          const keys = new Set(local.map(x => x.key));
+          return local.filter(x => !keys.has((x.batch ? prefix : staged) + x.row.id));
         }
-        return [...unique.values()];
+        const stores = await Promise.allSettled([prefix, staged].map(key => Promise.resolve().then(() => backup.list(key))));
+        // A partial read can hide the same ID in the other route. Retry without acknowledging either copy.
+        if (stores.some(result => result.status !== 'fulfilled')) return [];
+        const unique = new Map(local.map(x => [x.key, x]));
+        const conflicts = new Set();
+        for (const {key, raw} of stores.flatMap(result => result.status === 'fulfilled' ? result.value : [])) {
+          const item = parse(key, raw);
+          if (!item || conflicts.has(key)) continue;
+          backupStarted.add(key);
+          if (!unique.has(key)) unique.set(key, item);
+          else if (unique.get(key).raw !== raw) { conflicts.add(key); unique.delete(key); }
+        }
+        return [...unique.values()].filter(x => {
+          const other = (x.batch ? prefix : staged) + x.row.id;
+          return !unique.has(other) && !conflicts.has(other);
+        });
       }
       do {
         dirty = false;
@@ -82,11 +95,14 @@ export function makeStartHandoff({slug, host, storage, newId, now, load, backup,
           return;
         }
         cached = mod;
-        for (const {key, raw, row} of queued) {
+        for (const {key, raw, row, batch} of queued) {
           // Remain legacy-owned until an approved cutover; the receiving
           // module must explicitly support stable ID/time and report ownership.
-          const request = {id: row.id, startedAt: row.startedAt, legacyOwned:true};
+          const request = batch
+            ? {id: row.id, startedAt: row.startedAt, mode:row.mode, requireBatch:true}
+            : {id: row.id, startedAt: row.startedAt, legacyOwned:true};
           const receiver = mod.recordPlayStart;
+          if (batch && typeof receiver.durable !== 'function') continue;
           let acknowledged;
           try {
             acknowledged = typeof receiver.durable === "function"
@@ -110,10 +126,10 @@ export function makeStartHandoff({slug, host, storage, newId, now, load, backup,
     try {
       const id = newId(), startedAt = now();
       if (!uuid.test(id) || !Number.isSafeInteger(startedAt) || startedAt < 0) return null;
-      const key = prefix + id;
+      const key = (batchMode === undefined ? prefix : staged) + id;
       if (awaitingStorage.has(key)) return null;
       try { if (storage.getItem(key) !== null) return null; } catch { /* Backup may still be writable. */ }
-      const raw = JSON.stringify({id, slug, startedAt});
+      const raw = JSON.stringify(batchMode === undefined ? {id, slug, startedAt} : {id, slug, startedAt, mode:batchMode});
       awaitingStorage.set(key, raw);
       void resume();
       return awaitingStorage.has(key) ? null : id;
