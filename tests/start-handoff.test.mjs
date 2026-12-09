@@ -63,3 +63,58 @@ test('same-tab recovery uses a fresh module URL even after the retry suffix used
   assert.equal(seen.size,8,'a drained queue must not trigger extra imports');
   assert.deepEqual(handed,[{slug,id:ID,startedAt:time,legacyOwned:true}]);
 });
+
+const legacyKey = id => 'chameleonjp-lab:pre-client-start:v1:hanabin:' + id;
+const batchKey = id => 'chameleonjp-lab:pre-client-start:v2:hanabin:' + id;
+const ID2='12345678-1234-4123-8123-123456789abd';
+const ID3='12345678-1234-4123-8123-123456789abe';
+const batchRow = (id, mode) => JSON.stringify({id,slug:'hanabin',startedAt:time,...(mode ? {mode} : {})});
+function durableCollector(handed, acknowledge) {
+  const recordPlayStart = () => assert.fail('durable receiver required');
+  recordPlayStart.batchOnlyProtocol = 1;
+  recordPlayStart.durable = async (slug, request) => {handed.push({slug,...request}); return acknowledge;};
+  return {recordPlayStart};
+}
+
+test('existing legacy and new batch receipts stay on their original route during rollback', async () => {
+  const storage=new Storage(), handed=[];
+  storage.setItem(legacyKey(ID),batchRow(ID));
+  const parts={slug:'hanabin',storage,host,newId:()=>ID2,now:()=>time+1000,enabled:true};
+  const newTab=makeStartHandoff({...parts,batchMode:'default',load:()=>durableCollector(handed,false)});
+  assert.equal(newTab.recordStart(),ID2);
+  await newTab.resume();
+  assert.equal(storage.size,2);
+  const expected=[
+    {slug:'hanabin',id:ID,startedAt:time,legacyOwned:true},
+    {slug:'hanabin',id:ID2,startedAt:time+1000,mode:'default',requireBatch:true},
+  ];
+  assert.deepEqual(handed,expected);
+  handed.length=0;
+  await makeStartHandoff({...parts,load:()=>durableCollector(handed,true)}).resume();
+  assert.deepEqual(handed,expected);
+  assert.equal(storage.size,0);
+});
+
+test('contradictory routes for one ID stay parked while a later receipt is recovered', async () => {
+  const storage=new Storage(), handed=[];
+  storage.setItem(legacyKey(ID),batchRow(ID));
+  storage.setItem(batchKey(ID3),batchRow(ID3,'default'));
+  const backup={
+    async list(prefix){return prefix===batchKey('') ? [{key:batchKey(ID),raw:batchRow(ID,'default')}] : [];},
+  };
+  const client=makeStartHandoff({slug:'hanabin',storage,host,backup,newId:()=>ID2,now:()=>time,enabled:true,
+    load:()=>durableCollector(handed,true)});
+  await client.resume();
+  assert.deepEqual(handed,[{slug:'hanabin',id:ID3,startedAt:time,mode:'default',requireBatch:true}]);
+  assert.equal(storage.getItem(legacyKey(ID)),batchRow(ID));
+  assert.equal(storage.size,1);
+});
+
+test('a receiver without durable batch support cannot claim a staged batch record', async () => {
+  const storage=new Storage(), handed=[];
+  storage.setItem(batchKey(ID),batchRow(ID,'default'));
+  const client=makeStartHandoff({slug:'hanabin',storage,host,newId:()=>ID2,now:()=>time,enabled:true,load:()=>mock(handed)});
+  await client.resume();
+  assert.deepEqual(handed,[]);
+  assert.equal(storage.size,1);
+});
