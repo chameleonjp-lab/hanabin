@@ -118,3 +118,14 @@ test('a receiver without durable batch support cannot claim a staged batch recor
   assert.deepEqual(handed,[]);
   assert.equal(storage.size,1);
 });
+
+test('an existing receipt on the other route prevents a second local write for the same ID', async () => {
+  const storage=new Storage(), handed=[];
+  storage.setItem(legacyKey(ID),batchRow(ID));
+  const client=makeStartHandoff({slug:'hanabin',storage,host,newId:()=>ID,now:()=>time+1000,
+    enabled:true,batchMode:'default',load:()=>durableCollector(handed,false)});
+  assert.equal(client.recordStart(),null);
+  assert.equal(storage.getItem(batchKey(ID)),null);
+  await client.resume();
+  assert.deepEqual(handed,[{slug:'hanabin',id:ID,startedAt:time,legacyOwned:true}]);
+});
