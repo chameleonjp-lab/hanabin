@@ -3,16 +3,55 @@
 const origin = 'https://chameleonjp-lab.github.io';
 const validSlug = /^[a-z0-9][a-z0-9_-]{0,79}$/;
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-export function makeStartHandoff({slug, host, storage, newId, now, load, backup, enabled = false}) {
+export function makeStartHandoff({slug, host, storage, newId, now, load, backup, enabled = false, batchMode}) {
   if (!validSlug.test(slug)) throw new TypeError('invalid game');
+  if (batchMode !== undefined && (typeof batchMode !== 'string' || !validSlug.test(batchMode))) throw new TypeError('invalid batch mode');
   const prefix = 'chameleonjp-lab:pre-client-start:v1:' + slug + ':';
+  const staged = 'chameleonjp-lab:pre-client-start:v2:' + slug + ':';
+  const provisional = 'chameleonjp-lab:pre-client-start-pending:v3:' + slug + ':';
+  const owned = key => typeof key === 'string' && (key.startsWith(prefix) || key.startsWith(staged));
+  function parse(key, raw) {
+    let row;
+    try { row = JSON.parse(raw); } catch { return; }
+    if (!row || typeof row.id !== 'string' || !uuid.test(row.id) || row.slug !== slug ||
+        !Number.isSafeInteger(row.startedAt) || row.startedAt < 0) return;
+    if (key === prefix + row.id) return {key, raw, row, batch:false};
+    if (key === staged + row.id && typeof row.mode === 'string' && validSlug.test(row.mode))
+      return {key, raw, row, batch:true};
+  }
   let busy, cached, attempt = 0, dirty = false;
   // A failed first write must not discard the UUID/time in the live tab.
   const awaitingStorage = new Map();
   const backupWrites = new Map();
   const backupStarted = new Set();
+  function restoreProvisional() {
+    if (typeof backup?.reserve !== 'function') return;
+    try {
+      for (let i = 0; i < storage.length; i += 1) {
+        const k = storage.key(i);
+        if (typeof k !== 'string' || !k.startsWith(provisional)) continue;
+        const key = staged + k.slice(provisional.length);
+        const item = parse(key, storage.getItem(k));
+        if (item && !awaitingStorage.has(key)) awaitingStorage.set(key, item.raw);
+      }
+    } catch { /* No received state inferred from a partial browser read. */ }
+  }
   function persistWaiting() {
     for (const [key, raw] of awaitingStorage) {
+      if (key.startsWith(staged) && typeof backup?.reserve === 'function') {
+        if (backupWrites.has(key)) continue;
+        const id = key.slice(staged.length), kept = provisional + id;
+        // A provisional copy survives reload but is never handed to a receiver.
+        try { if (storage.getItem(kept) === null) storage.setItem(kept, raw); } catch {}
+        const task = Promise.resolve().then(() => backup.reserve(key, prefix + id, raw)).then(accepted => {
+          if (accepted !== true && accepted !== false) return;
+          if (accepted) backupStarted.add(key);
+          if (awaitingStorage.get(key) === raw) awaitingStorage.delete(key);
+          try { if (storage.getItem(kept) === raw) storage.removeItem(kept); } catch {}
+        }).catch(() => {}).finally(() => backupWrites.delete(key));
+        backupWrites.set(key, task);
+        continue;
+      }
       try {
         const existing = storage.getItem(key);
         if (existing === null) storage.setItem(key, raw);
@@ -32,17 +71,15 @@ export function makeStartHandoff({slug, host, storage, newId, now, load, backup,
   const permitted = enabled && host.location?.origin === origin;
   function pending() {
     try {
-      return Array.from({length: storage.length}, (_, i) => storage.key(i)).filter(k => k?.startsWith(prefix)).flatMap(key => {
-        const raw = storage.getItem(key);
-        let row;
-        try { row = JSON.parse(raw); } catch { return []; }
-        return uuid.test(row?.id) && key === prefix + row.id && row.slug === slug &&
-          Number.isSafeInteger(row.startedAt) && row.startedAt >= 0 ? [{key, raw, row}] : [];
+      return Array.from({length: storage.length}, (_, i) => storage.key(i)).filter(owned).flatMap(key => {
+        const row = parse(key, storage.getItem(key));
+        return row ? [row] : [];
       });
     } catch { return []; }
   }
   function resume() {
     if (!permitted) return Promise.resolve();
+    restoreProvisional();
     persistWaiting();
     if (host.navigator?.onLine === false) return Promise.resolve();
     if (busy) { dirty = true; return busy; }
@@ -51,22 +88,26 @@ export function makeStartHandoff({slug, host, storage, newId, now, load, backup,
       async function durablePending() {
         await Promise.all([...backupWrites.values()]);
         const local = pending();
-        if (!backup) return local;
-        let rows;
-        try { rows = await backup.list(prefix); } catch { return local; }
-        const unique = new Map(local.map(x => [x.key, x]));
-        for (const {key, raw} of rows) {
-          if (typeof key !== 'string' || !key.startsWith(prefix)) continue;
-          let row;
-          try { row = JSON.parse(raw); } catch { continue; }
-          if (uuid.test(row?.id) && key === prefix + row.id && row.slug === slug &&
-              Number.isSafeInteger(row.startedAt) && row.startedAt >= 0) {
-            backupStarted.add(key);
-            if (!unique.has(key)) unique.set(key, {key, raw, row});
-            else if (unique.get(key).raw !== raw) unique.delete(key); // Do not acknowledge conflicting copies.
-          }
+        if (!backup) {
+          const keys = new Set(local.map(x => x.key));
+          return local.filter(x => !keys.has((x.batch ? prefix : staged) + x.row.id));
         }
-        return [...unique.values()];
+        const stores = await Promise.allSettled([prefix, staged].map(key => Promise.resolve().then(() => backup.list(key))));
+        // A partial read can hide the same ID in the other route. Retry without acknowledging either copy.
+        if (stores.some(result => result.status !== 'fulfilled')) return [];
+        const unique = new Map(local.map(x => [x.key, x]));
+        const conflicts = new Set();
+        for (const {key, raw} of stores.flatMap(result => result.status === 'fulfilled' ? result.value : [])) {
+          const item = parse(key, raw);
+          if (!item || conflicts.has(key)) continue;
+          backupStarted.add(key);
+          if (!unique.has(key)) unique.set(key, item);
+          else if (unique.get(key).raw !== raw) { conflicts.add(key); unique.delete(key); }
+        }
+        return [...unique.values()].filter(x => {
+          const other = (x.batch ? prefix : staged) + x.row.id;
+          return !unique.has(other) && !conflicts.has(other);
+        });
       }
       do {
         dirty = false;
@@ -82,11 +123,14 @@ export function makeStartHandoff({slug, host, storage, newId, now, load, backup,
           return;
         }
         cached = mod;
-        for (const {key, raw, row} of queued) {
+        for (const {key, raw, row, batch} of queued) {
           // Remain legacy-owned until an approved cutover; the receiving
           // module must explicitly support stable ID/time and report ownership.
-          const request = {id: row.id, startedAt: row.startedAt, legacyOwned:true};
+          const request = batch
+            ? {id: row.id, startedAt: row.startedAt, mode:row.mode, requireBatch:true}
+            : {id: row.id, startedAt: row.startedAt, legacyOwned:true};
           const receiver = mod.recordPlayStart;
+          if (batch && typeof receiver.durable !== 'function') continue;
           let acknowledged;
           try {
             acknowledged = typeof receiver.durable === "function"
@@ -110,10 +154,13 @@ export function makeStartHandoff({slug, host, storage, newId, now, load, backup,
     try {
       const id = newId(), startedAt = now();
       if (!uuid.test(id) || !Number.isSafeInteger(startedAt) || startedAt < 0) return null;
-      const key = prefix + id;
-      if (awaitingStorage.has(key)) return null;
-      try { if (storage.getItem(key) !== null) return null; } catch { /* Backup may still be writable. */ }
-      const raw = JSON.stringify({id, slug, startedAt});
+      const key = (batchMode === undefined ? prefix : staged) + id;
+      const other = (batchMode === undefined ? staged : prefix) + id;
+      if (awaitingStorage.has(key) || awaitingStorage.has(other) || backupWrites.has(key) || backupWrites.has(other)) return null;
+      try {
+        if (storage.getItem(key) !== null || storage.getItem(other) !== null || storage.getItem(provisional + id) !== null) return null;
+      } catch { /* Backup may still be writable; resume will check both routes before handoff. */ }
+      const raw = JSON.stringify(batchMode === undefined ? {id, slug, startedAt} : {id, slug, startedAt, mode:batchMode});
       awaitingStorage.set(key, raw);
       void resume();
       return awaitingStorage.has(key) ? null : id;
