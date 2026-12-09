@@ -39,6 +39,33 @@ export function createStartBackup(host, slug) {
         };
       });
     },
+    reserve(key, opposite, raw) {
+      if (key === opposite) throw new TypeError('opposite route must be distinct');
+      return transact('readwrite', (store, result) => {
+        // Keep a conflicting attempt out of both routes permanently. Otherwise
+        // reopening after the legacy entry drains could promote the late copy.
+        const held = 'collision:' + key;
+        function hold() {
+          const add = store.add(raw, held);
+          add.onsuccess = () => result(false);
+        }
+        const blocked = store.get(held);
+        blocked.onsuccess = () => {
+          if (blocked.result !== undefined) return result(false);
+          const other = store.get(opposite);
+          other.onsuccess = () => {
+            if (other.result !== undefined) return hold();
+            const own = store.get(key);
+            own.onsuccess = () => {
+              if (own.result === raw) return result(true);
+              if (own.result !== undefined) return hold();
+              const add = store.add(raw, key);
+              add.onsuccess = () => result(true);
+            };
+          };
+        };
+      });
+    },
     list(prefix) {
       return transact('readonly', (store, result) => {
         const rows = [];

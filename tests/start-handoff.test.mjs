@@ -129,3 +129,48 @@ test('an existing receipt on the other route prevents a second local write for t
   await client.resume();
   assert.deepEqual(handed,[{slug:'hanabin',id:ID,startedAt:time,legacyOwned:true}]);
 });
+
+test('backup-only legacy receipt blocks a duplicate batch route while the legacy ID drains', async () => {
+  const storage=new Storage(), handed=[];
+  const backed=new Map([[legacyKey(ID),batchRow(ID)]]);
+  const backup={
+    reserve:async (key,other,raw)=>{
+      if (backed.has(other)) {backed.set('collision:'+key,raw);return false;}
+      backed.set(key,raw);return true;
+    },
+    list:async p=>[...backed].filter(([k])=>k.startsWith(p)).map(([key,raw])=>({key,raw})),
+    removeIfEqual:async (key,raw)=>{if(backed.get(key)===raw)backed.delete(key);},
+  };
+  const client=makeStartHandoff({slug:'hanabin',storage,host,backup,newId:()=>ID,now:()=>time+1000,
+    enabled:true,batchMode:'default',load:()=>durableCollector(handed,true)});
+  assert.equal(client.recordStart(),null);
+  await client.resume();
+  assert.deepEqual(handed,[{slug:'hanabin',id:ID,startedAt:time,legacyOwned:true}]);
+  assert.equal(backed.has(batchKey(ID)),false);
+  assert.equal(backed.has('collision:'+batchKey(ID)),true);
+  assert.equal(storage.size,0);
+});
+
+test('unavailable reservation is retried after reopen with original mode, id and time', async () => {
+  const storage=new Storage(), handed=[], backed=new Map();
+  let available=false;
+  const backup={
+    reserve:async (key,other,raw)=>{
+      if(!available) throw Error('temporarily unavailable');
+      assert.equal(backed.has(other),false);
+      backed.set(key,raw);return true;
+    },
+    list:async p=>[...backed].filter(([k])=>k.startsWith(p)).map(([key,raw])=>({key,raw})),
+    removeIfEqual:async (key,raw)=>{if(backed.get(key)===raw)backed.delete(key);},
+  };
+  const common={slug:'hanabin',storage,host,backup,newId:()=>ID,now:()=>time,enabled:true,
+    load:()=>durableCollector(handed,true)};
+  const first=makeStartHandoff({...common,batchMode:'default'});
+  assert.equal(first.recordStart(),null);await first.resume();
+  assert.deepEqual(handed,[]);assert.equal(storage.size,1);assert.equal(storage.getItem(batchKey(ID)),null);
+  available=true;
+  const reopen=makeStartHandoff({...common,now:()=>time+2000});
+  await reopen.resume();await reopen.resume();
+  assert.deepEqual(handed,[{slug:'hanabin',id:ID,startedAt:time,mode:'default',requireBatch:true}]);
+  assert.equal(storage.size,0);assert.equal(backed.size,0);
+});
