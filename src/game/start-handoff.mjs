@@ -127,8 +127,11 @@ export function makeStartHandoff({slug, host, storage, newId, now, load, backup,
       const id = newId(), startedAt = now();
       if (!uuid.test(id) || !Number.isSafeInteger(startedAt) || startedAt < 0) return null;
       const key = (batchMode === undefined ? prefix : staged) + id;
-      if (awaitingStorage.has(key)) return null;
-      try { if (storage.getItem(key) !== null) return null; } catch { /* Backup may still be writable. */ }
+      const other = (batchMode === undefined ? staged : prefix) + id;
+      if (awaitingStorage.has(key) || awaitingStorage.has(other) || backupWrites.has(key) || backupWrites.has(other)) return null;
+      try {
+        if (storage.getItem(key) !== null || storage.getItem(other) !== null) return null;
+      } catch { /* Backup may still be writable; resume will check both routes before handoff. */ }
       const raw = JSON.stringify(batchMode === undefined ? {id, slug, startedAt} : {id, slug, startedAt, mode:batchMode});
       awaitingStorage.set(key, raw);
       void resume();
