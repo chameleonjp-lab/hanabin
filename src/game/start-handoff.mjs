@@ -3,7 +3,7 @@
 const origin = 'https://chameleonjp-lab.github.io';
 const validSlug = /^[a-z0-9][a-z0-9_-]{0,79}$/;
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-export function makeStartHandoff({slug, host, storage, newId, now, load, backup, enabled = false, batchMode}) {
+export function makeStartHandoff({slug, host, storage, newId, now, load, backup, enabled = false, batchMode, retryPending = false}) {
   if (!validSlug.test(slug)) throw new TypeError('invalid game');
   if (batchMode !== undefined && (typeof batchMode !== 'string' || !validSlug.test(batchMode))) throw new TypeError('invalid batch mode');
   const prefix = 'chameleonjp-lab:pre-client-start:v1:' + slug + ':';
@@ -20,6 +20,22 @@ export function makeStartHandoff({slug, host, storage, newId, now, load, backup,
       return {key, raw, row, batch:true};
   }
   let busy, cached, attempt = 0, dirty = false;
+  let retryTimer, retryAt = 0, delay = 15000, disposed = false;
+  function clearRetry() {
+    if (retryTimer !== undefined) host.clearTimeout?.(retryTimer);
+    retryTimer = undefined;
+    retryAt = 0;
+  }
+  function scheduleRetry() {
+    if (!retryPending || disposed || host.navigator?.onLine === false || typeof host.setTimeout !== 'function' || retryTimer !== undefined) return;
+    retryAt = now() + delay;
+    retryTimer = host.setTimeout(() => {
+      retryTimer = undefined;
+      retryAt = 0;
+      void resume();
+    }, delay);
+    delay = Math.min(delay * 2, 300000);
+  }
   // A failed first write must not discard the UUID/time in the live tab.
   const awaitingStorage = new Map();
   const backupWrites = new Map();
@@ -78,12 +94,14 @@ export function makeStartHandoff({slug, host, storage, newId, now, load, backup,
     } catch { return []; }
   }
   function resume() {
-    if (!permitted) return Promise.resolve();
+    if (!permitted || disposed) return Promise.resolve();
     restoreProvisional();
     persistWaiting();
-    if (host.navigator?.onLine === false) return Promise.resolve();
+    if (host.navigator?.onLine === false || retryAt > now()) return Promise.resolve();
+    if (retryTimer !== undefined) clearRetry();
     if (busy) { dirty = true; return busy; }
     if (!backup && !pending().length) return Promise.resolve();
+    let retryLegacy = false;
     busy = Promise.resolve().then(async () => {
       async function durablePending() {
         await Promise.all([...backupWrites.values()]);
@@ -113,13 +131,16 @@ export function makeStartHandoff({slug, host, storage, newId, now, load, backup,
         dirty = false;
         const queued = await durablePending();
         if (!queued.length) continue;
-        // Failed imports can stay cached in this document. Each new recovery
-        // event can use a fresh URL; no timer retries are started here.
-        const mod = cached || await load(attempt);
+        const hasLegacy = queued.some(row => !row.batch);
+        // Browsers can cache a failed module load. Retry with a different URL.
+        let mod;
+        try { mod = cached || await load(attempt); }
+        catch (error) { retryLegacy ||= hasLegacy; throw error; }
         if (mod.recordPlayStart?.batchOnlyProtocol !== 1) {
           // Leave old receivers alone; hand off only with the same stable ID/time.
           cached = undefined;
           attempt += 1;
+          retryLegacy ||= hasLegacy;
           return;
         }
         cached = mod;
@@ -137,20 +158,28 @@ export function makeStartHandoff({slug, host, storage, newId, now, load, backup,
               ? await receiver.durable(slug, request)
               : receiver(slug, request);
           } catch {
+            retryLegacy ||= !batch;
             continue; // Keep this receipt; independently stored starts can still transfer.
           }
-          if (acknowledged !== true) continue;
+          if (acknowledged !== true) {
+            retryLegacy ||= !batch;
+            continue;
+          }
           if (backup && backupStarted.has(key)) {
             try { await backup.removeIfEqual(key, raw); backupStarted.delete(key); } catch { /* Retry the same ID. */ }
           }
           try { if (storage.getItem(key) === raw) storage.removeItem(key); } catch { /* Keep processing independently acknowledged IDs. */ }
         }
-      } while (dirty);
-    }).catch(() => { cached = undefined; attempt += 1; }).finally(() => { busy = undefined; });
+      } while (dirty && !(retryPending && retryLegacy));
+    }).catch(() => { cached = undefined; attempt += 1; }).finally(() => {
+      busy = undefined;
+      if (retryLegacy) scheduleRetry();
+      else { clearRetry(); delay = 15000; }
+    });
     return busy;
   }
   function recordStart() {
-    if (!permitted) return null;
+    if (!permitted || disposed) return null;
     try {
       const id = newId(), startedAt = now();
       if (!uuid.test(id) || !Number.isSafeInteger(startedAt) || startedAt < 0) return null;
@@ -166,5 +195,5 @@ export function makeStartHandoff({slug, host, storage, newId, now, load, backup,
       return awaitingStorage.has(key) ? null : id;
     } catch { return null; }
   }
-  return {recordStart, resume};
+  return {recordStart, resume, dispose() { disposed = true; clearRetry(); }};
 }

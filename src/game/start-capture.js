@@ -21,7 +21,7 @@ export function createHanabinStartCapture({ host = globalThis, enabled = ENABLE_
   const client = makeStartHandoff({
     // Preserve the current route without enabling batch enrollment.
     slug: "hanabin", host, storage, enabled: true, backup: createStartBackup(host, "hanabin"),
-    newId: () => host.crypto.randomUUID(), now: () => Date.now(),
+    newId: () => host.crypto.randomUUID(), now: () => Date.now(), retryPending: legacyPage,
     load(attempt) {
       const path = "https://chameleonjp-lab.github.io/chameleonjp_lab/play-start.js";
       return import(/* @vite-ignore */ (attempt ? path + "?hanabin-resume=" + attempt : path));
@@ -39,6 +39,7 @@ export function createHanabinStartCapture({ host = globalThis, enabled = ENABLE_
       if (!client.recordStart()) host.dispatchEvent(new host.CustomEvent("lab-play-count-warning", { detail: { code: "hanabin_start_save_failed" } }));
     },
     dispose() {
+      client.dispose();
       host.removeEventListener("online", incoming);
       host.removeEventListener("pageshow", incoming);
       host.document?.removeEventListener("visibilitychange", visible);

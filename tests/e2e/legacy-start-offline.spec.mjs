@@ -10,7 +10,7 @@ const types = {'.html':'text/html','.js':'text/javascript','.mjs':'text/javascri
 const dbPrefix = 'chameleonjp-lab:pre-client-start:v1:hanabin:';
 
 test.use({serviceWorkers:'block'});
-test('actual game retains the original legacy start after denied storage and import failure', async ({context,page}) => {
+for (const reopen of [true,false]) test(`actual game recovers the original legacy start ${reopen?'after reopening':'in the same tab'}`, async ({context,page}) => {
   let available = false, attempts = 0;
   const calls=[];
   await context.routeWebSocket('**/*', ws=>ws.close());
@@ -61,6 +61,20 @@ test('actual game retains the original legacy start after denied storage and imp
   const [stored]=await rows(page);
   const {id,startedAt}=JSON.parse(stored.raw);
   expect(new Date(startedAt+9*3600_000).toISOString().slice(0,10)).toBe('2026-12-10');
+  if (!reopen) {
+    available=true;
+    await page.clock.fastForward(12000);
+    expect(attempts).toBe(1);
+    await page.clock.fastForward(5000);
+    await expect.poll(()=>calls.length,{timeout:2500}).toBe(1);
+    expect(attempts).toBe(2);
+    expect(calls).toEqual([{slug:'hanabin',id,startedAt,legacyOwned:true}]);
+    await expect.poll(async ()=>(await rows(page)).length).toBe(0);
+    await page.clock.fastForward(34000);
+    expect(calls).toHaveLength(1);
+    expect(attempts).toBe(2);
+    return;
+  }
   await page.close();
   available=true;
   const restored=await context.newPage();
