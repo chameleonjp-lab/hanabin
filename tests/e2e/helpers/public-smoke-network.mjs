@@ -13,7 +13,10 @@ export async function installPublicSmokeNetworkGuard(context, baseURL) {
       return route.fulfill({
         status: 200,
         contentType: 'application/javascript',
-        body: 'export function recordPlayStart() {}',
+        // Match the handoff contract with a local ACK. Never execute the live module.
+        body: 'export function recordPlayStart() { return true; }\n' +
+          'recordPlayStart.batchOnlyProtocol = 1;\n' +
+          'recordPlayStart.durable = async () => true;',
       });
     }
     if (url.origin === base.origin && url.pathname.startsWith(base.pathname) &&

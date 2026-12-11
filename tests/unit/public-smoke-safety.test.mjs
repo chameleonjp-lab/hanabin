@@ -39,3 +39,30 @@ test('allowed static GET never follows an HTTP redirect to a live service',async
  assert.deepEqual(fetchOptions,{maxRedirects:0});
  assert.equal(action,'aborted');assert.equal(network.unexpected.length,1);
 });
+
+test('public smoke stubs exactly the shared module with an acknowledged local handoff', async()=>{
+ const {installPublicSmokeNetworkGuard}=await import('../e2e/helpers/public-smoke-network.mjs');
+ let handle;
+ const origin='https://chameleonjp-lab.github.io';
+ const network=await installPublicSmokeNetworkGuard({route:async(_,h)=>{handle=h;},routeWebSocket:async()=>{}},origin+'/hanabin/');
+ const execute=async(method,path)=>{
+   let action;
+   await handle({
+     request:()=>({method:()=>method,url:()=>origin+path}),
+     fetch:async()=>assert.fail('shared-module fixture must never contact the live service'),
+     fulfill:body=>{action=body;},abort:()=>{action='abort';},
+   });
+   return action;
+ };
+ const path='/chameleonjp_lab/play-start.js';
+ const fixture=await execute('GET',path);
+ assert.equal(fixture.status,200);
+ const mod=await import('data:text/javascript,'+encodeURIComponent(fixture.body));
+ assert.equal(mod.recordPlayStart.batchOnlyProtocol,1);
+ assert.equal(await mod.recordPlayStart.durable('hanabin',{id:'a',startedAt:1,legacyOwned:true}),true);
+ assert.deepEqual(network.unexpected,[]);
+ assert.equal(await execute('POST',path),'abort');
+ assert.equal(await execute('GET',path+'?unexpected=1'),'abort');
+ assert.equal(await execute('GET',path+'.map'),'abort');
+ assert.equal(network.unexpected.length,3);
+});
