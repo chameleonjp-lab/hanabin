@@ -1,6 +1,6 @@
 // Staged only. Do not wire this to a published game until its current reader
 // and ownership are confirmed. Holds new receipts across module failures.
-const origin = 'https://chameleonjp-lab.github.io';
+const origins = ['https://chameleonjp-lab.github.io', 'https://chameleonjp.com'];
 const validSlug = /^[a-z0-9][a-z0-9_-]{0,79}$/;
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 export function makeStartHandoff({slug, host, storage, newId, now, load, backup, enabled = false, batchMode, retryPending = false}) {
@@ -81,7 +81,7 @@ export function makeStartHandoff({slug, host, storage, newId, now, load, backup,
       }
     }
   }
-  const permitted = enabled && host.location?.origin === origin;
+  const permitted = enabled && origins.includes(host.location?.origin);
   function pending() {
     try {
       return Array.from({length: storage.length}, (_, i) => storage.key(i)).filter(owned).flatMap(key => {
