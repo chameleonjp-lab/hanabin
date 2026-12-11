@@ -1,22 +1,25 @@
 // This database contains only fixed start UUIDs/timestamps. No ranking data.
 export function createStartBackup(host, slug) {
-  let factory;
-  try { factory = host.indexedDB; } catch { return undefined; }
-  if (!factory) return undefined;
+  try { if (!host.indexedDB) return undefined; }
+  catch { /* A temporary denial is not the same as a missing API. */ }
   const databaseName = 'chameleonjp-lab:pre-client-start-backup:v1:' + slug;
   const storeName = 'receipts';
-  const open = () => new Promise((resolve, reject) => {
+  const open = (create) => new Promise((resolve, reject) => {
+    const factory = host.indexedDB;
+    if (!factory) { reject(Error('start backup unavailable')); return; }
     const req = factory.open(databaseName, 1);
-    let blocked = false;
+    let blocked = false, absent = false;
     req.onblocked = () => { blocked = true; reject(Error('start backup blocked')); };
-    req.onerror = () => reject(req.error);
+    req.onerror = () => absent ? resolve(null) : reject(req.error);
     req.onupgradeneeded = () => {
+      if (!create) { absent = true; req.transaction.abort(); return; }
       if (!req.result.objectStoreNames.contains(storeName)) req.result.createObjectStore(storeName);
     };
     req.onsuccess = () => { if (blocked) req.result.close(); else resolve(req.result); };
   });
-  async function transact(mode, apply) {
-    const db = await open();
+  async function transact(mode, apply, create = mode === 'readwrite') {
+    const db = await open(create);
+    if (!db) return [];
     try {
       return await new Promise((resolve, reject) => {
         const tx = db.transaction(storeName, mode);
@@ -82,7 +85,7 @@ export function createStartBackup(host, slug) {
       return transact('readwrite', store => {
         const req = store.get(key);
         req.onsuccess = () => { if (req.result === raw) store.delete(key); };
-      });
+      }, false);
     },
   };
 }
