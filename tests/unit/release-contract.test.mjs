@@ -75,3 +75,14 @@ test("Pages CI gate checks both required workflows for the exact commit", async 
 test('PR browser installation avoids recursive forced filesystem cleanup',async()=>{
  const {readFile}=await import('node:fs/promises');const workflow=await readFile(new URL('../../.github/workflows/ci-browser.yml',import.meta.url),'utf8');assert.doesNotMatch(workflow,/sudo rm -rf/);
 });
+
+test("public smoke requires deployed build and checks its revision before and after gameplay", async () => {
+  const pages = await readProjectFile(".github/workflows/pages.yml");
+  const smoke = await readProjectFile(".github/workflows/public-release.yml");
+  const spec = await readProjectFile("tests/e2e/m7-public-release.spec.mjs");
+  assert.match(pages, /git rev-parse HEAD > site\/release-revision\.txt/u);
+  assert.match(smoke, /steps\.deployment\.outputs\.deployed/u);
+  assert.match(smoke, /needs\.deployment\.outputs\.deployed == 'true'/u);
+  assert.match(smoke, /EXPECTED_RELEASE_SHA:/u);
+  assert.equal(spec.match(/await assertPublishedRevision\(request\);/gu)?.length, 2);
+});
