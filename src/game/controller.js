@@ -210,7 +210,7 @@ export class GameController {
     this.finalizeOnFrame = false;
     this.resultOnFrame = false;
     this.deterministicTestMode = false;
-    this.sharedStartCapture = createHanabinStartCapture();
+    this.sharedStartCapture = createHanabinStartCapture({ preserveLegacy: true });
     this.destroyed = false;
     this.renderCount = 0;
     this.rankingResumePromise = this.resumePendingRankingSubmission();
@@ -1110,8 +1110,7 @@ export class GameController {
         const play = this.rankingPlay;
         if (!this.deterministicTestMode && this.sharedStartCapture?.enabled) {
           this.sharedStartCapture.recordStart();
-        } else if (!this.deterministicTestMode) {
-          void import(/* @vite-ignore */ "https://chameleonjp-lab.github.io/chameleonjp_lab/play-start.js").then(module => module.recordPlayStart("hanabin")).catch(() => {});
+
         }
 
         if (!this.deterministicTestMode && play?.startId && !play.guest) {
