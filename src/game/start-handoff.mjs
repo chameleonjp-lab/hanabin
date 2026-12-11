@@ -39,7 +39,6 @@ export function makeStartHandoff({slug, host, storage, newId, now, load, backup,
   // A failed first write must not discard the UUID/time in the live tab.
   const awaitingStorage = new Map();
   const backupWrites = new Map();
-  const backupStarted = new Set();
   function restoreProvisional() {
     if (typeof backup?.reserve !== 'function') return;
     try {
@@ -61,7 +60,6 @@ export function makeStartHandoff({slug, host, storage, newId, now, load, backup,
         try { if (storage.getItem(kept) === null) storage.setItem(kept, raw); } catch {}
         const task = Promise.resolve().then(() => backup.reserve(key, prefix + id, raw)).then(accepted => {
           if (accepted !== true && accepted !== false) return;
-          if (accepted) backupStarted.add(key);
           if (awaitingStorage.get(key) === raw) awaitingStorage.delete(key);
           try { if (storage.getItem(kept) === raw) storage.removeItem(kept); } catch {}
         }).catch(() => {}).finally(() => backupWrites.delete(key));
@@ -76,7 +74,6 @@ export function makeStartHandoff({slug, host, storage, newId, now, load, backup,
       if (backup && awaitingStorage.has(key) && !backupWrites.has(key)) {
         // Backup writes may complete after this call. Keep the memory copy
         // until a durable transaction completes, and never mint a new ID.
-        backupStarted.add(key);
         const write = Promise.resolve().then(() => backup.put(key, raw)).then(() => {
           if (awaitingStorage.get(key) === raw) awaitingStorage.delete(key);
         }).catch(() => {}).finally(() => backupWrites.delete(key));
@@ -118,7 +115,6 @@ export function makeStartHandoff({slug, host, storage, newId, now, load, backup,
         for (const {key, raw} of stores.flatMap(result => result.status === 'fulfilled' ? result.value : [])) {
           const item = parse(key, raw);
           if (!item || conflicts.has(key)) continue;
-          backupStarted.add(key);
           if (!unique.has(key)) unique.set(key, item);
           else if (unique.get(key).raw !== raw) { conflicts.add(key); unique.delete(key); }
         }
@@ -145,30 +141,45 @@ export function makeStartHandoff({slug, host, storage, newId, now, load, backup,
         }
         cached = mod;
         for (const {key, raw, row, batch} of queued) {
-          // Remain legacy-owned until an approved cutover; the receiving
-          // module must explicitly support stable ID/time and report ownership.
-          const request = batch
-            ? {id: row.id, startedAt: row.startedAt, mode:row.mode, requireBatch:true}
-            : {id: row.id, startedAt: row.startedAt, legacyOwned:true};
-          const receiver = mod.recordPlayStart;
-          if (batch && typeof receiver.durable !== 'function') continue;
-          let acknowledged;
-          try {
-            acknowledged = typeof receiver.durable === "function"
+          const other = (batch ? prefix : staged) + row.id;
+          const handoff = async () => {
+            if (disposed) return;
+            // The first scan precedes the module import. Another tab can
+            // acknowledge a receipt during that wait, or a different route
+            // can become visible. Probe the two exact keys under one ID lock.
+            const backed = backup ? (await Promise.all([key, other].map(k => backup.list(k)))).flat() : [];
+            if (backed.some(entry => entry.key === other ||
+                (entry.key === key && entry.raw !== raw))) return;
+            let local, otherLocal;
+            try {
+              local = storage.getItem(key);
+              otherLocal = storage.getItem(other);
+            } catch {
+              // A denied LocalStorage must not prevent a verified backup from transferring.
+            }
+            if ((local != null && local !== raw) || otherLocal != null) return;
+            const inBackup = backed.some(entry => entry.key === key && entry.raw === raw);
+            if (local !== raw && !inBackup) return;
+            // Remain legacy-owned until an approved cutover. Use the same ID and timestamp.
+            const request = batch
+              ? {id: row.id, startedAt: row.startedAt, mode:row.mode, requireBatch:true}
+              : {id: row.id, startedAt: row.startedAt, legacyOwned:true};
+            const receiver = mod.recordPlayStart;
+            if (batch && typeof receiver.durable !== 'function') return;
+            const acknowledged = typeof receiver.durable === "function"
               ? await receiver.durable(slug, request)
               : receiver(slug, request);
-          } catch {
-            retryLegacy ||= !batch;
-            continue; // Keep this receipt; independently stored starts can still transfer.
-          }
-          if (acknowledged !== true) {
-            retryLegacy ||= !batch;
-            continue;
-          }
-          if (backup && backupStarted.has(key)) {
-            try { await backup.removeIfEqual(key, raw); backupStarted.delete(key); } catch { /* Retry the same ID. */ }
-          }
-          try { if (storage.getItem(key) === raw) storage.removeItem(key); } catch { /* Keep processing independently acknowledged IDs. */ }
+            if (acknowledged !== true) { retryLegacy ||= !batch; return; }
+            if (backup && inBackup) {
+              try { await backup.removeIfEqual(key, raw); } catch { /* Retry the same ID. */ }
+            }
+            try { if (storage.getItem(key) === raw) storage.removeItem(key); } catch { /* Keep processing other IDs. */ }
+          };
+          try {
+            if (typeof host.navigator?.locks?.request === 'function')
+              await host.navigator.locks.request(prefix + row.id, {ifAvailable:true}, lock => lock ? handoff() : undefined);
+            else await handoff();
+          } catch { retryLegacy ||= !batch; /* Keep this receipt; other IDs can still progress. */ }
         }
       } while (dirty && !(retryPending && retryLegacy));
     }).catch(() => { cached = undefined; attempt += 1; }).finally(() => {
