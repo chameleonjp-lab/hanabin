@@ -109,7 +109,11 @@ export function makeStartHandoff({slug, host, storage, newId, now, load, backup,
         }
         const stores = await Promise.allSettled([prefix, staged].map(key => Promise.resolve().then(() => backup.list(key))));
         // A partial read can hide the same ID in the other route. Retry without acknowledging either copy.
-        if (stores.some(result => result.status !== 'fulfilled')) return [];
+        if (stores.some(result => result.status !== 'fulfilled')) {
+          // The unseen store may contain starts or a rival copy of a local ID.
+          retryLegacy = true;
+          return [];
+        }
         const unique = new Map(local.map(x => [x.key, x]));
         const conflicts = new Set();
         for (const {key, raw} of stores.flatMap(result => result.status === 'fulfilled' ? result.value : [])) {
