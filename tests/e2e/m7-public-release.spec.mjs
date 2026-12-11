@@ -36,8 +36,31 @@ const assertClean = (diagnostics) => {
   expect(diagnostics.failedRequests).toEqual([]);
 };
 
-test("published Pages scores a real selection and reaches the result screen", async ({ page, context, baseURL }) => {
-  test.setTimeout(110_000);
+
+async function assertPublishedRevision(request) {
+  const expected = process.env.EXPECTED_RELEASE_SHA;
+  if (!expected) {
+    if (process.env.CI) throw new Error("EXPECTED_RELEASE_SHA is required in CI");
+    return;
+  }
+  if (!/^[a-f0-9]{40}$/.test(expected)) throw new Error("Invalid EXPECTED_RELEASE_SHA");
+  await expect.poll(async () => {
+    const response = await request.get("release-revision.txt?rev=" + expected, {
+      headers: { "Cache-Control": "no-cache" },
+      failOnStatusCode: false,
+      maxRedirects: 0,
+    });
+    try {
+      return response.ok() ? (await response.text()).trim() : `HTTP ${response.status()}`;
+    } finally {
+      await response.dispose();
+    }
+  }, { timeout: 30_000, message: "Published artifact revision must match the tested revision" }).toBe(expected);
+}
+
+test("published Pages scores a real selection and reaches the result screen", async ({ page, context, baseURL, request }) => {
+  test.setTimeout(150_000);
+  await assertPublishedRevision(request);
   const network = await installPublicSmokeNetworkGuard(context, baseURL);
   const diagnostics = diagnosticsFor(page);
 
@@ -90,6 +113,7 @@ test("published Pages scores a real selection and reaches the result screen", as
 
   expect(network.unexpected).toEqual([]);
   assertClean(diagnostics);
+  await assertPublishedRevision(request);
 });
 
 test("published Pages does not expose repository-only files", async ({ request }) => {
