@@ -64,9 +64,10 @@ test("Pages CI gate checks both required workflows for the exact commit", async 
 
   assert.match(gate, /actions\/runs\?head_sha=/u);
   assert.match(gate, /CI Core,CI Browser/u);
-  assert.match(gate, /run\.head_sha === targetSha/u);
-  assert.match(gate, /run\?\.status === "completed"/u);
-  assert.match(gate, /run\?\.conclusion === "success"/u);
+  // Exact revision and terminal success are tested behaviorally in ci-gate-state.test.mjs.
+  assert.match(gate, /inspectRequiredChecks\(runs,requiredWorkflows,targetSha\)/u);
+  const workflow = await readProjectFile(".github/workflows/pages.yml");
+  assert.match(workflow, /if:\s*\$\{\{ needs\.gate\.outputs\.ready == 'true' \}\}/u);
   assert.match(gate, /Required CI has not passed/u);
 });
 
