@@ -7,7 +7,7 @@ const ENABLE_STAGED_HANDOFF = false;
 export function createHanabinStartCapture({ host = globalThis, enabled = ENABLE_STAGED_HANDOFF, preserveLegacy = false } = {}) {
   const inactive = { enabled: false, recordStart: () => false, dispose: () => {} };
   const legacyPage = preserveLegacy && /^\/hanabin(?:\/(?:index\.html)?)?$/.test(host.location?.pathname ?? "");
-  if ((!enabled && !legacyPage) || host.location?.origin !== "https://chameleonjp-lab.github.io"
+  if ((!enabled && !legacyPage) || !(host.location?.origin === "https://chameleonjp-lab.github.io" || host.location?.origin === "https://chameleonjp.com")
       || typeof host.crypto?.randomUUID !== "function") return inactive;
   // The storage getter itself can throw. Retain the same start in the
   // IndexedDB fallback (or in memory while both stores are unavailable).
@@ -23,7 +23,7 @@ export function createHanabinStartCapture({ host = globalThis, enabled = ENABLE_
     slug: "hanabin", host, storage, enabled: true, backup: createStartBackup(host, "hanabin"),
     newId: () => host.crypto.randomUUID(), now: () => Date.now(), retryPending: legacyPage,
     load(attempt) {
-      const path = "https://chameleonjp-lab.github.io/chameleonjp_lab/play-start.js";
+      const path = host.location.origin + "/chameleonjp_lab/play-start.js";
       return import(/* @vite-ignore */ (attempt ? path + "?hanabin-resume=" + attempt : path));
     },
   });
