@@ -41,6 +41,86 @@ test("a lost score reply leaves an actionable retry for the same IDs, not a seco
   assert.ok(scores[0].submissionId);
 });
 
+for (const retryable of [false, true]) test("accepted score stays accepted when only the list fails: " + retryable, async () => {
+  const calls = [];
+  let reads = 0;
+  const c = controller({
+    async startPlay() { calls.push("start"); return { playId: "a" }; },
+    savePendingSubmission() { calls.push("save"); return { persisted: true }; },
+    async finishPlay() { calls.push("finish"); },
+    async submitScore() { calls.push("submit"); },
+    clearPendingSubmission() { calls.push("clear"); },
+    async fetchTopRanking() {
+      if (!reads++) throw Object.assign(new Error("read"), { retryable });
+      return [];
+    },
+  });
+  c.start();
+  c.currentResultKey = "a";
+  await c.startRankingPlay(c.rankingPlay);
+  assert.equal(await c.beginRankingSync(c.session.state, "a"), RANKING_STATES.submitted);
+  assert.equal(c.rankingSubmissionSubmitted, true);
+  assert.equal(c.resultRankingStatus.textContent, c.rankingNoteFor(false));
+  assert.equal(c.rankingRetryButton.hidden, !retryable);
+  assert.deepEqual(calls, ["start", "save", "finish", "submit", "clear"]);
+  if (retryable) {
+    const read = c.retryRanking();
+    assert.equal(c.rankingStatus, RANKING_STATES.submitted);
+    assert.equal(c.retryRanking(), read);
+    await read;
+    assert.equal(reads, 2);
+    assert.deepEqual(calls, ["start", "save", "finish", "submit", "clear"]);
+    assert.equal(c.rankingRetryButton.hidden, true);
+    assert.equal(c.rankingEntriesResultKey, "a");
+  }
+});
+
+test("write refusal remains a refusal even if the list is available", async () => {
+  let saved;
+  const c = controller({
+    async startPlay() { return { playId: "a" }; },
+    savePendingSubmission(p) { saved = p; return { persisted: true }; },
+    async finishPlay() {},
+    async submitScore() { throw Object.assign(new Error("write"), { retryable: false }); },
+    clearPendingSubmission() { saved = null; },
+    async fetchTopRanking() { return []; },
+  });
+  c.start();
+  c.currentResultKey = "a";
+  assert.equal(await c.beginRankingSync(c.session.state, "a"), RANKING_STATES.permanentFailed);
+  assert.equal(c.rankingSubmissionSubmitted, false);
+  assert.equal(saved.submissionId, c.rankingSubmission.submissionId);
+  assert.notEqual(c.resultRankingStatus.textContent, c.rankingNoteFor(false));
+});
+
+test("old named list failure cannot replace a newer same-name result", async () => {
+  let fail, ready;
+  const requested = new Promise(resolve => { ready = resolve; });
+  const c = controller({
+    async startPlay({ startId }) { return { playId: startId }; },
+    async finishPlay() {}, async submitScore() {},
+    async fetchTopRanking() {
+      if (fail) return [{ name: "New" }];
+      return new Promise((_, reject) => { fail = reject; ready(); });
+    },
+  });
+  c.start();
+  c.currentResultKey = "a";
+  const old = c.beginRankingSync(c.session.state, "a");
+  await requested;
+  c.start();
+  c.currentResultKey = "b";
+  await c.beginRankingSync(c.session.state, "b");
+  const text = c.resultRankingStatus.textContent;
+  fail(new Error("late"));
+  await old;
+  assert.equal(c.rankingEntriesResultKey, "b");
+  assert.deepEqual(c.rankingEntries, [{ name: "New" }]);
+  assert.equal(c.resultRankingStatus.textContent, text);
+  assert.equal(c.rankingRetryButton.hidden, true);
+  assert.equal(c.rankingStatus, RANKING_STATES.submitted);
+});
+
 test("new guest result never inherits the previous unsaved result warning", async () => {
   const c = controller({
     savePendingSubmission() { return { persisted: false }; },

@@ -500,7 +500,7 @@ export class GameController {
     if (this.rankingStatus === RANKING_STATES.submitting) return this.rankingPlay?.guest
       ? t("カメレオンJPの実験場からランキングを取得しています。")
       : t("結果をカメレオンJPの実験場へ送信しています。");
-    if ([RANKING_STATES.retryableFailed, RANKING_STATES.permanentFailed].includes(this.rankingStatus)) {
+    if (this.rankingPlay?.listFailure || [RANKING_STATES.retryableFailed, RANKING_STATES.permanentFailed].includes(this.rankingStatus)) {
       return t("オンラインランキングを取得できないため、この端末の記録を表示しています。");
     }
     return t("カメレオンJPの実験場からランキングを取得しています。");
@@ -522,10 +522,15 @@ export class GameController {
         [RANKING_STATES.permanentFailed]: t("この結果はランキングへ登録できませんでした。"),
       };
       this.resultRankingStatus.textContent = this.rankingStorageFailed ? t("端末に記録を保存できません。結果を失わないため、再読み込みせず保存できる状態で再送してください。") : messages[this.rankingStatus] ?? messages[RANKING_STATES.idle];
+      if (this.rankingPlay?.listFailure && !retired) {
+        this.resultRankingStatus.textContent = this.rankingPlay.listFailure === RANKING_STATES.submitting
+          ? t("ランキングを読み込んでいます…") : this.rankingNoteFor(false);
+      }
       this.resultRankingStatus.dataset.state = this.rankingStatus;
     }
     if (this.rankingRetryButton) {
-      const retryable = this.rankingStatus === RANKING_STATES.retryableFailed;
+      const retryable = this.rankingStatus === RANKING_STATES.retryableFailed ||
+        this.rankingPlay?.listFailure === RANKING_STATES.retryableFailed;
       this.rankingRetryButton.hidden = !retryable;
       this.rankingRetryButton.disabled = Boolean(this.rankingSyncPromise);
     }
@@ -600,7 +605,8 @@ export class GameController {
     const resultType = recordable ? "game_over" : "retire";
     const isCurrentRun = () => this.rankingPlay === play && this.currentResultKey === resultKey;
     let failure = null;
-    try {
+    // A list-only retry must not re-save or re-submit an acknowledged result.
+    if (!play.recorded) try {
       // Snapshot the finalized result before any await. A later home name,
       // new play, or language change cannot change the queued request.
       if (!play.submission) {
@@ -628,6 +634,7 @@ export class GameController {
         play.submitted = true;
       }
       this.rankingClient.clearPendingSubmission?.(play.submission.submissionId);
+      play.recorded = true;
       if (isCurrentRun()) this.rankingSubmissionSubmitted = play.submitted === true;
     } catch (error) {
       failure = error;
@@ -635,8 +642,12 @@ export class GameController {
     // Reading the leaderboard is independent of participation and submission.
     try {
       const entries = await this.rankingClient.fetchTopRanking(30);
-      if (isCurrentRun()) { this.rankingEntries = entries; this.rankingEntriesResultKey = resultKey; }
-    } catch (error) { failure ??= error; }
+      if (isCurrentRun()) { play.listFailure = null; this.rankingEntries = entries; this.rankingEntriesResultKey = resultKey; }
+    } catch (error) {
+      if (isCurrentRun() && play.recorded) {
+        play.listFailure = error?.retryable === false ? RANKING_STATES.permanentFailed : RANKING_STATES.retryableFailed;
+      }
+    }
     if (isCurrentRun()) {
       this.rankingStorageFailed=failure?.code==='result_storage_unavailable';
       this.rankingStatus = !failure ? RANKING_STATES.submitted : failure.retryable === false
@@ -698,9 +709,10 @@ export class GameController {
     if (this.deterministicTestMode || !this.rankingClient || !this.rankingPlay) return null;
     if (this.rankingSyncPromise && !force) return this.rankingSyncPromise;
     this.rankingSyncKey = resultKey;
-    this.rankingStatus = RANKING_STATES.submitting;
-    this.updateRankingUi();
     const play = this.rankingPlay;
+    if (play.recorded) play.listFailure = RANKING_STATES.submitting;
+    else this.rankingStatus = RANKING_STATES.submitting;
+    this.updateRankingUi();
     const promise = this.syncRankingResult(state, resultKey);
     const tracked = promise?.finally(() => {
       if (this.rankingSyncPromise === tracked) this.rankingSyncPromise = null;
