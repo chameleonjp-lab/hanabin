@@ -694,8 +694,8 @@ export class GameController {
     const play = this.rankingPlay;
     const promise = this.syncRankingResult(state, resultKey);
     const tracked = promise?.finally(() => {
-      if (this.rankingPlay === play && this.currentResultKey === resultKey) this.updateRankingUi();
       if (this.rankingSyncPromise === tracked) this.rankingSyncPromise = null;
+      if (this.rankingPlay === play && this.currentResultKey === resultKey) this.updateRankingUi();
     }) ?? null;
     this.rankingSyncPromise = tracked;
     return this.rankingSyncPromise;
@@ -1020,6 +1020,7 @@ export class GameController {
     this.rankingStatus = RANKING_STATES.idle;
     this.rankingSubmission = null;
     this.rankingSubmissionSubmitted = false;
+    this.rankingStorageFailed = false;
     this.shareStatus && (this.shareStatus.textContent = "");
     this.setPauseRules(false);
     this.setPauseMenu(false);
@@ -1394,4 +1395,3 @@ export class GameController {
 }
 
 export default GameController;
-
