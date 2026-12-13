@@ -215,6 +215,14 @@ export class GameController {
     this.renderCount = 0;
     this.rankingResumePromise = this.resumePendingRankingSubmission();
     this.boundVisibility = () => this.handleVisibilityChange();
+    // A previous pointer interrupt may still be pending until the first tick.
+    // The countdown must observe each page departure independently of that marker.
+    this.countdownAway = false;
+    this.boundPageHide = () => {
+      if (this.phase !== "countdown") return;
+      this.countdownAway = true;
+      if (!this.clockPaused) this.pauseClock();
+    };
     this.boundPageShow = () => this.handlePageShow();
     this.boundResize = () => {
       this.refreshPresentationExperience();
@@ -269,6 +277,7 @@ export class GameController {
     // The pointer adapter owns the marker; this listener only resumes the
     // wall-clock accumulator and intentionally never catches up hidden time.
     document.addEventListener("visibilitychange", this.boundVisibility, { passive: true });
+    window.addEventListener("pagehide", this.boundPageHide, { passive: true });
     window.addEventListener("pageshow", this.boundPageShow, { passive: true });
     window.addEventListener("resize", this.boundResize, { passive: true });
     // The static HTML keeps the pause controls available to assistive
@@ -912,6 +921,7 @@ export class GameController {
   }
 
   resumeClock() {
+    if (this.countdownAway && this.phase === "countdown") return;
     if (this.userPaused || (document.visibilityState !== "visible" && !this.deterministicTestMode)) return;
     if (this.phase === "countdown") {
       if (this.countdownPausedAtMs !== null && this.countdownStartedMs !== null) {
@@ -965,6 +975,7 @@ export class GameController {
   }
 
   handlePageShow() {
+    this.countdownAway = false;
     if (document.visibilityState === "visible" && !this.userPaused) this.resumeClock();
   }
 
@@ -1385,6 +1396,7 @@ export class GameController {
     this.stopLoop();
     this.sharedStartCapture?.dispose();
     document.removeEventListener("visibilitychange", this.boundVisibility);
+    window.removeEventListener("pagehide", this.boundPageHide);
     window.removeEventListener("pageshow", this.boundPageShow);
     window.removeEventListener("resize", this.boundResize);
     this.pointer.destroy();

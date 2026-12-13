@@ -80,3 +80,96 @@ test("a late guest failure cannot release another sync; only its own failure ena
   assert.equal(c.rankingRetryButton.hidden, false);
   assert.equal(c.rankingRetryButton.disabled, false);
 });
+
+test("pagehide freezes GO even when the pointer already has an interrupt marker", async t => {
+  // Real controller, pointer and session. Synthetic lifecycle, frame clock and render adapter.
+  const { TutorialController } = await import("../../src/ui/tutorial.js");
+  t.mock.method(TutorialController.prototype, "render", () => {});
+  let time = 100, seq = 0;
+  const requests = new Map(), starts = [], ranks = [];
+  for (const [key, value] of Object.entries({
+    document: Object.assign(new EventTarget(), { visibilityState: "visible" }),
+    window: new EventTarget(), performance: { now: () => time },
+    requestAnimationFrame(fn) { requests.set(++seq, fn); return seq; },
+    cancelAnimationFrame(id) { requests.delete(id); },
+  })) {
+    const old = Object.getOwnPropertyDescriptor(globalThis, key);
+    Object.defineProperty(globalThis, key, { value, configurable: true });
+    t.after(() => old ? Object.defineProperty(globalThis, key, old) : delete globalThis[key]);
+  }
+  function frame(at) {
+    time = at;
+    for (const [id, fn] of [...requests]) if (requests.delete(id)) fn(time);
+  }
+  function visibility(state) {
+    document.visibilityState = state;
+    document.dispatchEvent(new Event("visibilitychange"));
+  }
+  const surface = () => Object.assign(new EventTarget(), {
+    dataset: {}, style: {}, getContext: () => ({ setTransform() {} }),
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 800, height: 450 }),
+  });
+  const practice = surface(), elements = {};
+  const root = { dataset: {}, querySelector(sel) {
+    if (sel === "#practice-canvas") return practice;
+    if (!sel.startsWith("[data-screen=") && sel !== "#practice-screen") return null;
+    return elements[sel] ??= { dataset: {}, querySelector: root.querySelector };
+  } };
+  class Game extends GameController {
+    render() { this.renderedPhase = this.phase; }
+  }
+  const c = new Game({ root, canvas: surface(), rankingClient: {
+    async startPlay(r) { ranks.push(r); return { playId: "receipted" }; },
+  } });
+  c.profile = { name: "Sim" };
+  c.sharedStartCapture = { enabled: true, dispose() {}, recordStart() {
+    starts.push([time, c.renderedPhase, c.inputAllowed(), c.session.state.fireworks.length > 0]);
+  } };
+  try {
+    c.start();
+    const id = c.rankingPlay.startId;
+    assert.ok(id);
+    frame(1100);
+    visibility("hidden");
+    time = 2100;
+    visibility("visible");
+    assert.equal(c.pointer.sampler.marker, "interrupted");
+    time = 2200;
+    const stale = [...requests.values()][0];
+    window.dispatchEvent(new Event("pagehide"));
+    time = 2400;
+    window.dispatchEvent(new Event("pagehide"));
+    visibility("visible"); // visible before pageshow must not restart the clock
+    time = 6200;
+    stale(time);
+    assert.deepEqual([starts.length, ranks.length], [0, 0]);
+    window.dispatchEvent(new Event("pageshow"));
+    window.dispatchEvent(new Event("pageshow"));
+    frame(8099);
+    assert.equal(c.phase, "countdown");
+    assert.deepEqual([starts.length, ranks.length], [0, 0]);
+    frame(8100);
+    await c.rankingPlay.startPromise;
+    assert.deepEqual(starts, [[8100, "playing", true, true]]);
+    assert.deepEqual(ranks.map(r => r.startId), [id]);
+    assert.equal(c.rankingPlay.playId, "receipted");
+    c.goHome();
+    c.profile = { name: "" };
+    c.start();
+    frame(9100);
+    window.dispatchEvent(new Event("pagehide"));
+    visibility("hidden");
+    time = 10100;
+    window.dispatchEvent(new Event("pageshow")); // still hidden
+    frame(13000);
+    visibility("visible");
+    frame(14999);
+    assert.equal(starts.length, 1);
+    frame(15000);
+    assert.deepEqual(starts[1], [15000, "playing", true, true]);
+    assert.deepEqual([starts.length, ranks.length], [2, 1]);
+  } finally {
+    c.destroy();
+  }
+});
+
