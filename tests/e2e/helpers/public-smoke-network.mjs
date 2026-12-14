@@ -3,7 +3,7 @@ export async function installPublicSmokeNetworkGuard(context, baseURL) {
   const base = new URL(baseURL);
   const unexpected = [];
   const mockedRankingReads = [];
-  const officialOrigin = 'https://chameleonjp-lab.github.io';
+  const officialOrigin = 'https://chameleonjp.com';
   const playStartModule = new URL('/chameleonjp_lab/play-start.js', officialOrigin);
   await context.route('**/*', async route => {
     const request = route.request();

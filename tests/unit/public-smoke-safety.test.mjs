@@ -12,6 +12,7 @@ test('public smoke is anonymous and installs a fail-closed network guard before 
 });
 test('public smoke fixes Japanese locale and disables service workers',async()=>{
  const source=await read('playwright.public.config.mjs');
+ assert.ok(source.includes('baseURL: "https://chameleonjp.com/hanabin/"'));
  assert.match(source,/locale: "ja-JP"/);
  assert.match(source,/serviceWorkers: "block"/);
 });
@@ -43,12 +44,12 @@ test('allowed static GET never follows an HTTP redirect to a live service',async
 test('public smoke stubs exactly the shared module with an acknowledged local handoff', async()=>{
  const {installPublicSmokeNetworkGuard}=await import('../e2e/helpers/public-smoke-network.mjs');
  let handle;
- const origin='https://chameleonjp-lab.github.io';
+ const origin='https://chameleonjp.com';
  const network=await installPublicSmokeNetworkGuard({route:async(_,h)=>{handle=h;},routeWebSocket:async()=>{}},origin+'/hanabin/');
- const execute=async(method,path)=>{
+ const execute=async(method,path,host=origin)=>{
    let action;
    await handle({
-     request:()=>({method:()=>method,url:()=>origin+path}),
+     request:()=>({method:()=>method,url:()=>host+path}),
      fetch:async()=>assert.fail('shared-module fixture must never contact the live service'),
      fulfill:body=>{action=body;},abort:()=>{action='abort';},
    });
@@ -64,5 +65,6 @@ test('public smoke stubs exactly the shared module with an acknowledged local ha
  assert.equal(await execute('POST',path),'abort');
  assert.equal(await execute('GET',path+'?unexpected=1'),'abort');
  assert.equal(await execute('GET',path+'.map'),'abort');
- assert.equal(network.unexpected.length,3);
+ assert.equal(await execute('GET',path,'https://chameleonjp-lab.github.io'),'abort');
+ assert.equal(network.unexpected.length,4);
 });
