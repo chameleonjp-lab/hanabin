@@ -11,7 +11,7 @@ export default defineConfig({
     ["html", { open: "never", outputFolder: "playwright-public-report" }],
   ],
   use: {
-    baseURL: "https://chameleonjp-lab.github.io/hanabin/",
+    baseURL: "https://chameleonjp.com/hanabin/",
     headless: true,
     locale: "ja-JP",
     serviceWorkers: "block",
