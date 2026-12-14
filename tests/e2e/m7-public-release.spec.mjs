@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { publishedRevision } from "../../scripts/release-revision.mjs";
 import { installPublicSmokeNetworkGuard } from "./helpers/public-smoke-network.mjs";
 import { createGame } from "../../src/core/engine.js";
 
@@ -44,18 +45,9 @@ async function assertPublishedRevision(request) {
     return;
   }
   if (!/^[a-f0-9]{40}$/.test(expected)) throw new Error("Invalid EXPECTED_RELEASE_SHA");
-  await expect.poll(async () => {
-    const response = await request.get("release-revision.txt?rev=" + expected, {
-      headers: { "Cache-Control": "no-cache" },
-      failOnStatusCode: false,
-      maxRedirects: 0,
-    });
-    try {
-      return response.ok() ? (await response.text()).trim() : `HTTP ${response.status()}`;
-    } finally {
-      await response.dispose();
-    }
-  }, { timeout: 30_000, message: "Published artifact revision must match the tested revision" }).toBe(expected);
+  await expect.poll(() => publishedRevision(request), {
+    timeout: 30_000, message: "Published artifact revision must match the tested revision",
+  }).toBe(expected);
 }
 
 test("published Pages scores a real selection and reaches the result screen", async ({ page, context, baseURL, request }) => {

@@ -86,3 +86,51 @@ test("public smoke requires deployed build and checks its revision before and af
   assert.match(smoke, /EXPECTED_RELEASE_SHA:/u);
   assert.equal(spec.match(/await assertPublishedRevision\(request\);/gu)?.length, 2);
 });
+
+test("only the staged home carries one exact commit, checked at the public URL", async () => {
+  const pages = await readProjectFile(".github/workflows/pages.yml");
+  const spec = await readProjectFile("tests/e2e/m7-public-release.spec.mjs");
+  assert.match(pages, /git rev-parse HEAD > site\/release-revision\.txt\s+node scripts\/release-revision\.mjs/u);
+  assert.doesNotMatch(spec, /release-revision\.txt/u);
+  assert.match(spec, /expect\.poll\(\(\) => publishedRevision\(request\),[\s\S]*?\.toBe\(expected\)/u);
+  const { stampRelease, publishedRevision } = await import("../../scripts/release-revision.mjs");
+  const source = await readProjectFile("index.html");
+  const sha = "a1".repeat(20);
+  const html = stampRelease(source, sha);
+  const tag = '<meta name="release-revision" content="' + sha + '" />';
+  assert.ok(html.includes(tag) && html.indexOf(tag) < html.indexOf("</head>"));
+  assert.equal(html.replace("    " + tag + "\n", ""), source);
+  assert.throws(() => stampRelease(html, sha));
+  assert.throws(() => stampRelease(source.replace("<head>", ""), sha));
+  for (const bad of [sha.slice(1), sha + "1", sha + "\n", sha.toUpperCase(), "g".repeat(40), [sha]]) {
+    assert.throws(() => stampRelease(source, bad));
+  }
+
+  const home = "https://chameleonjp.com/hanabin/";
+  async function probe(body, status = 200, url = home, type = "text/html; charset=UTF-8") {
+    let disposed = 0;
+    const result = await publishedRevision({ get: async (target, options) => {
+      assert.equal(target, home);
+      assert.equal(options.maxRedirects, 0);
+      assert.equal(options.headers["Cache-Control"], "no-cache");
+      return { status: () => status, url: () => url, headers: () => ({ "content-type": type }),
+        text: async () => body, dispose: async () => { disposed++; } };
+    } });
+    assert.equal(disposed, 1);
+    return result;
+  }
+  assert.equal(await probe(html), sha);
+  assert.equal(await probe(html.replace("</head>", '<meta name="description" content="&#x1F389;"></head>')), sha);
+  const stale = "b".repeat(40);
+  assert.equal(await probe(stampRelease(source, stale)), stale);
+  for (const status of [204, 301, 302, 307, 308, 404, 500]) assert.notEqual(await probe(html, status), sha);
+  for (const url of ["https://example.test/hanabin/", home + "other"]) assert.notEqual(await probe(html, 200, url), sha);
+  for (const type of ["", "text/plain", "text/htmlx"]) assert.notEqual(await probe(html, 200, home, type), sha);
+  for (const bad of [source, source.replace("</body>", tag + "</body>"), html.replace(tag, tag + "\n" + tag),
+    html.replace("</head>", tag.toUpperCase() + "</head>"), html.replace("</head>", tag.replace("-", "&#45;") + "</head>"),
+    html.replace("</head>", '<meta data-x=">" name="release&#x2d;revision" content="' + stale + '"></head>'),
+    html.replace(tag, "<!--" + tag + "-->"), html.replace("</html>", ""),
+    html.replace(sha, sha + "0"), html.replace(sha, sha.slice(1)), html.replace("</head>", "")]) {
+    assert.notEqual(await probe(bad), sha);
+  }
+});
