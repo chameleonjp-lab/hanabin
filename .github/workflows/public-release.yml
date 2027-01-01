@@ -52,10 +52,28 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.workflow_run.head_sha }}
+          fetch-depth: 0
 
       - name: Check out default branch
         if: ${{ github.event_name == 'workflow_dispatch' }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Identify the separately published game revision
+        id: game
+        shell: bash
+        run: |
+          set -euo pipefail
+          # chameleonjp-home-pages/release/publish.py stamps HANABIN_REVISION.
+          # An old-link-only deployment must not claim to ship a new game.
+          pinned=2d11d2fee5b9318f3c60c0237db36aa54ab7c744
+          expected="$(git rev-parse HEAD)"
+          git cat-file -e "$pinned^{commit}"
+          if git diff --quiet "$pinned" HEAD -- index.html ranking-manifest.json styles src; then
+            expected="$pinned"
+          fi
+          echo "revision=$expected" >> "$GITHUB_OUTPUT"
 
       - name: Set up Node.js
         uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
@@ -76,7 +94,7 @@ jobs:
 
       - name: Run the published Pages terminal flow
         env:
-          EXPECTED_RELEASE_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+          EXPECTED_RELEASE_SHA: ${{ steps.game.outputs.revision }}
         run: npm run test:public
 
       - name: Upload public smoke report on failure
